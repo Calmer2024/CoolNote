@@ -4,6 +4,25 @@ import { SaveCoordinator, type SaveChange } from './SaveCoordinator'
 const draft: SaveChange = { noteId: 'note', baseRevision: 1, title: '草稿', documentJson: {}, markdownSnapshot: '草稿' }
 
 describe('external note updates and autosave', () => {
+  it('retains the concrete failure and draft until a retry commits', async () => {
+    const cause = { code: 'local_operation_failed', message: 'invalid document: node inlineMath cannot contain text', recoverySafe: false }
+    let fail = true
+    const coordinator = new SaveCoordinator(async request => {
+      if (fail) throw cause
+      return { noteId: request.noteId, revision: 2, updatedAt: '', contentHash: '' }
+    }, { debounceMs: 100_000 })
+    coordinator.enqueue(draft)
+    expect(await coordinator.flush()).toBe('blocked')
+    expect(coordinator.lastSaveError).toBe(cause)
+    expect(coordinator.failureMessage).toBe(cause.message)
+    expect(coordinator.getDraft('note')).toEqual(draft)
+    fail = false
+    expect(await coordinator.flush()).toBe('committed')
+    expect(coordinator.lastSaveError).toBeNull()
+    expect(coordinator.failureMessage).toBeNull()
+    expect(coordinator.hasUnsavedChanges).toBe(false)
+    coordinator.dispose()
+  })
   it('uses a newly loaded revision instead of an older cached local save', async () => {
     const revisions: number[] = []
     const coordinator = new SaveCoordinator(async request => {

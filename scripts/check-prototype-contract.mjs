@@ -10,8 +10,9 @@ const contracts={
   'src/features/editor/NoteEditor.tsx':[
     'className="document-heading"','className="document-meta"','id="documentMeta"',
     'className="mood-trigger"','className="mood-picker product-layer"',
-    'className="editor-surface"','className="selection-toolbar product-layer"','className="slash-menu product-layer"',
+    'className="editor-surface"','className="selection-toolbar product-layer"',
   ],
+  'src/features/editor/SlashMenu.tsx': ['className="slash-menu product-layer"', 'className="slash-menu-items"'],
   'src/features/jottings/JottingsWorkspace.tsx':[
     'className="jotting-tree-panel"','id="jottingTreePanel"','aria-label="小记资源树"',
     'className={`jotting-tree','id="jottingTree"','data-kind="folder"','data-kind="file"',
@@ -34,6 +35,8 @@ const appCss=readFileSync(new URL('../src/app/app.css',import.meta.url),'utf8')
 const prototypeCss=readFileSync(new URL('../src/app/prototype-exact.css',import.meta.url),'utf8')
 const tauriSource=readFileSync(new URL('../src-tauri/tauri.conf.json',import.meta.url),'utf8')
 const noteEditorSource=readFileSync(new URL('../src/features/editor/NoteEditor.tsx',import.meta.url),'utf8')
+const slashMenuSource=readFileSync(new URL('../src/features/editor/SlashMenu.tsx',import.meta.url),'utf8')
+const slashItemsSource=readFileSync(new URL('../src/features/editor/slashCommandItems.ts',import.meta.url),'utf8')
 const selectionToolbarSource=readFileSync(new URL('../src/features/editor/selectionToolbar.ts',import.meta.url),'utf8')
 const attachmentNodeSource=readFileSync(new URL('../src/features/editor/attachmentNodes.ts',import.meta.url),'utf8')
 const phycatCodeSource=readFileSync(new URL('../src/features/editor/phycatCode.ts',import.meta.url),'utf8')
@@ -68,8 +71,8 @@ const designRules=[
   [appCss.includes('.icon:last-child:not(:first-child)'),'菜单只允许末尾箭头自动靠右，主语义图标必须左对齐'],
   [overlaySource.includes('export function GlobalTooltip()')&&appSource.includes('<GlobalTooltip/>')&&guidelineSource.includes('### 3.1 Tooltip'),'按钮 Tooltip 必须由全局锚点系统实现并写入设计规范'],
   [!/<(?:button|span|div|input|textarea|img|figure|section|nav|article|time)\b[^>]*\stitle=/.test(tooltipUiSource)&&!/(?:\.title\s*=)/.test(tooltipUiSource)&&attachmentNodeSource.includes("setAttribute('data-tooltip'")&&guidelineSource.includes('禁止依赖操作系统或浏览器原生 `title`'),'所有控件与图片描述必须使用统一全局 Tooltip，禁止原生 title 气泡'],
-  [noteEditorSource.includes('className="slash-menu-items"')&&uxSource.includes('.slash-menu-items')&&uxSource.includes('overflow-y:auto')&&uxSource.includes('@keyframes slash-menu-fade'),'斜杠菜单必须将搜索头与独立滚动列表分离，且进入动画不得产生位置抖动'],
-  [noteEditorSource.includes('pinyin: "zhengwen zw"')&&noteEditorSource.includes('item.pinyin'),'斜杠菜单必须支持中文命令的全拼与首字母搜索'],
+  [slashMenuSource.includes('className="slash-menu-items"')&&uxSource.includes('.slash-menu-items')&&uxSource.includes('overflow-y:auto')&&uxSource.includes('@keyframes slash-menu-fade'),'斜杠菜单必须将搜索头与独立滚动列表分离，且进入动画不得产生位置抖动'],
+  [slashItemsSource.includes('pinyin: "zhengwen zw"')&&noteEditorSource.includes('item.pinyin'),'斜杠菜单必须支持中文命令的全拼与首字母搜索'],
   [noteEditorCompact.includes('name:"imageGalleryLayout"')&&noteEditorCompact.includes('offset+=5')&&noteEditorCompact.includes('gallerySize:gallery?chunk.length:1')&&attachmentNodeCompact.includes("setAttribute('data-drag-handle','')")&&noteEditorSource.includes('posAtCoords')&&attachmentNodeSource.includes('animateImageLayout')&&uxSource.includes('[data-gallery-size="5"]'),'笔记图片必须支持拖到相邻图片右侧后自动按最多 5 张等宽成组并播放过渡动画'],
   [attachmentNodeCompact.includes('Backspace:remove,Delete:remove')&&!noteEditorSource.includes('saveDataUrl'),'笔记图片必须使用直接拖动和键盘删除，不得显示冗余操作按钮'],
   [jottingSource.includes('const saveCurrent=async')&&jottingSource.includes('onErrorRef'),'小记切换前必须保存，初始化不得因回调引用变化而重跑'],

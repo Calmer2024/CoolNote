@@ -49,5 +49,10 @@ __pycache__/
 recovery/
 attachments/
 
+# Local diagnostics and installed-build backups
+.local-backups/
+.perf-investigation/
+*.sqlite3
+
 # Isolated feature worktrees
 .worktrees

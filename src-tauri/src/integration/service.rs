@@ -36,7 +36,7 @@ pub struct IntegrationService {
 pub fn required_scope(operation: &str) -> Option<&'static str> {
     match operation {
         "notes/search" | "notes/get" => Some("notes:read"),
-        "notes/create" | "notes/append" => Some("notes:write"),
+        "notes/create" | "notes/append" | "notes/update" => Some("notes:write"),
         "tasks/list" | "tasks/get" | "tasks/lists" => Some("tasks:read"),
         "tasks/create" | "tasks/update" | "tasks/delete" | "tasks/undo" => Some("tasks:write"),
         "jottings/list" | "jottings/get" | "jottings/folders" => Some("jottings:read"),
@@ -117,20 +117,24 @@ fn read(c: &Connection, operation: &str, input: &Value) -> Result<Value, AppErro
             Ok(json!({"items":items,"total":total,"nextOffset":next_offset(offset,limit,total)}))
         }
         "notes/get" => {
-            object(input, &["noteId", "offset", "limit"])?;
+            object(input, &["noteId", "offset", "limit", "format"])?;
             let note = read_note(c, &uuid(input, "noteId")?)?;
+            let format = match input.get("format") {
+                None => "text",
+                Some(Value::String(value)) if matches!(value.as_str(), "text" | "markdown") => value,
+                _ => return Err(invalid("format must be text or markdown")),
+            };
+            let content = note[if format == "markdown" { "markdown" } else { "text" }].as_str().unwrap();
             let offset = number(input, "offset", 0, 0, i64::MAX)?;
             let limit = number(input, "limit", 20000, 1, 50000)?;
-            let total = note["text"].as_str().unwrap().chars().count() as i64;
-            let part: String = note["text"]
-                .as_str()
-                .unwrap()
+            let total = content.chars().count() as i64;
+            let part: String = content
                 .chars()
                 .skip(offset as usize)
                 .take(limit as usize)
                 .collect();
             Ok(
-                json!({"id":note["id"],"title":note["title"],"text":part,"revision":note["revision"],"updatedAt":note["updatedAt"],"totalChars":total,"nextOffset":next_offset(offset,limit,total)}),
+                json!({"id":note["id"],"title":note["title"],"text":part,"format":format,"revision":note["revision"],"updatedAt":note["updatedAt"],"totalChars":total,"nextOffset":next_offset(offset,limit,total)}),
             )
         }
         "tasks/get" => {
@@ -253,6 +257,55 @@ fn write(tx: &Transaction<'_>, operation: &str, input: &Value) -> Result<Value, 
             Ok(
                 json!({"id":id,"revision":saved.revision,"updatedAt":saved.updated_at,"contentHash":saved.content_hash}),
             )
+        }
+        "notes/update" => {
+            object(input, &["noteId", "baseRevision", "patch", "requestId"])?;
+            let id = uuid(input, "noteId")?;
+            if id == "00000000-0000-4000-8000-000000000011" {
+                return Err(invalid("the built-in guide cannot be modified by integrations"));
+            }
+            let base = number(input, "baseRevision", 0, 1, i64::MAX)?;
+            let patch = input.get("patch").ok_or_else(|| invalid("patch is required"))?;
+            if object(patch, &["title", "markdown"])?.is_empty() {
+                return Err(invalid("patch must contain at least one field"));
+            }
+            let note = read_note(tx, &id)?;
+            check_revision(&id, base, note["revision"].as_i64().unwrap())?;
+            let title = if patch.get("title").is_some() {
+                text(patch, "title", 300, false)?
+            } else {
+                note["title"].as_str().unwrap()
+            };
+            let (document, markdown) = if patch.get("markdown").is_some() {
+                let content = text(patch, "markdown", 100000, true)?;
+                (
+                    serde_json::to_value(super::markdown::document(content)?)?,
+                    format!("# {}\n\n{}\n", escape_markdown(title), content),
+                )
+            } else {
+                // Renaming must preserve rich nodes, attachment metadata and block IDs.
+                let previous = note["markdown"].as_str().unwrap();
+                let snapshot = if patch.get("title").is_some() {
+                    let body = if previous.starts_with("# ") {
+                        previous.split_once('\n').map_or("", |(_, body)| body)
+                    } else {
+                        previous
+                    };
+                    format!("# {}\n{}", escape_markdown(title), body)
+                } else {
+                    previous.to_owned()
+                };
+                (note["document"].clone(), snapshot)
+            };
+            let saved = save_in_transaction(tx, &SaveNoteRequest {
+                note_id: id.clone(),
+                base_revision: base,
+                client_transaction_id: uuid(input, "requestId")?,
+                title: title.into(),
+                document_json: document,
+                markdown_snapshot: markdown,
+            })?;
+            Ok(json!({"id":id,"title":title,"revision":saved.revision,"updatedAt":saved.updated_at,"contentHash":saved.content_hash}))
         }
         "tasks/create" => {
             object(

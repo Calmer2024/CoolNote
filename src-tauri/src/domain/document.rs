@@ -202,7 +202,8 @@ fn validate_nested_content(node: &DocumentNode) -> Result<(), AppError> {
 fn is_allowed_child(parent: &str, child: &str) -> bool {
     match parent {
         "paragraph" | "heading" => matches!(child, "text" | "hardBreak" | "inlineMath" | "image"),
-        "codeBlock" => child == "text",
+        // Inline math supports both legacy attr-only formulas and editable source.
+        "codeBlock" | "inlineMath" => child == "text",
         "bulletList" | "orderedList" => child == "listItem",
         "taskList" => child == "taskItem",
         "table" => child == "tableRow",
@@ -231,7 +232,7 @@ fn is_allowed_child(parent: &str, child: &str) -> bool {
                 | "codeBlock"
                 | "resourceReference"
         ),
-        "text" | "hardBreak" | "image" | "media" | "blockMath" | "inlineMath" | "mermaid"
+        "text" | "hardBreak" | "image" | "media" | "blockMath" | "mermaid"
         | "horizontalRule" => false,
         _ => false,
     }

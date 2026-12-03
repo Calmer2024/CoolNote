@@ -281,7 +281,7 @@ a {
 .tag.removable { border: 0; cursor: pointer; }
 
 .note-editor-content p.is-empty::before { float: left; height: 0; color: var(--text-muted); opacity:.4; pointer-events: none; content: attr(data-placeholder); }
-.note-editor-content img { display: block; max-width: 100%; max-height: 720px; margin: 18px auto; border-radius: 10px; box-shadow: 0 8px 28px rgba(20,30,40,.1); }
+.note-editor-content img { display: block; max-width: 100%; max-height: 720px; margin: 18px auto; border-radius: 10px; box-shadow: 0 0 12px rgba(65, 100, 145, .07), 0 5px 12px -4px rgba(65, 100, 145, .19); }
 .note-editor-content table { width: 100%; margin: 20px 0; border-collapse: collapse; table-layout: fixed; }
 .note-editor-content th, .note-editor-content td { position: relative; min-width: 70px; padding: 8px 10px; border: 1px solid var(--border-strong); vertical-align: top; }
 .note-editor-content th { background: var(--surface-soft); font-weight: 650; }
@@ -602,10 +602,6 @@ a {
 
 .nav-count {
   margin-left: auto;
-  color: #a4a9ae;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
 }
 
 .notes-panel {
@@ -1209,7 +1205,10 @@ a {
 }
 
 .outline {
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow-y: hidden;
   padding: 150px 20px 42px 23px;
   background: transparent;
   transition: padding 180ms ease;
@@ -1252,6 +1251,15 @@ a {
 
 .outline nav {
   display: grid;
+  /* Auto rows can shrink below their text height inside this flex scroller. */
+  grid-auto-rows: max-content;
+  /* Clip a stable list during the panel animation instead of resizing every row. */
+  width: calc(var(--outline-width) - 43px);
+  contain: layout paint;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
+  flex: 0 1 auto;
   gap: 2px;
 }
 

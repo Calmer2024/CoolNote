@@ -784,8 +784,12 @@
         grid-column: 3;
         grid-row: 1;
         align-self: center;
+      }
+      .category-count,
+      .nav-count {
         color: var(--text-muted);
         font-size: 13px;
+        font-weight: 400;
         text-align: right;
       }
       .tree-actions {

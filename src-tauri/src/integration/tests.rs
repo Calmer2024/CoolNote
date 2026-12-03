@@ -19,6 +19,99 @@ fn request() -> String {
     Uuid::new_v4().to_string()
 }
 
+#[test]
+fn update_note_replaces_markdown_and_retries_once_with_version_history() {
+    let (_dir, state, service) = setup();
+    let note = service.call("notes/create", json!({"title":"原稿","markdown":"旧正文","requestId":request()})).unwrap().data;
+    let input = json!({"noteId":note["id"],"baseRevision":1,"patch":{"title":"新版","markdown":"## 章节\n\n**新正文**"},"requestId":request()});
+    let result = service.call("notes/update", input.clone()).unwrap();
+    assert_eq!(result.change.unwrap().entity, "note");
+    assert_eq!(result.data["revision"], 2);
+    assert_eq!(service.call("notes/update", input.clone()).unwrap().data, result.data);
+    let stored = state.services().unwrap().workspace.get_note(note["id"].as_str().unwrap()).unwrap();
+    assert_eq!(stored.title, "新版");
+    assert!(!stored.plain_text.contains("旧正文"));
+    assert_eq!(stored.document.content[0].node_type, "heading");
+    assert_eq!(stored.document.content[1].content[0].marks[0].mark_type, "bold");
+    let read = service.call("notes/get", json!({"noteId":note["id"],"format":"markdown"})).unwrap().data;
+    assert_eq!(read["text"], "# 新版\n\n## 章节\n\n**新正文**\n");
+    let path = std::path::PathBuf::from(state.services().unwrap().library.root_path).join("coolnote.db");
+    let db = rusqlite::Connection::open(path).unwrap();
+    let versions: i64 = db.query_row("SELECT COUNT(*) FROM note_versions WHERE note_id=?1 AND revision=2", [note["id"].as_str().unwrap()], |r| r.get(0)).unwrap();
+    assert_eq!(versions, 1);
+    let mut stale = input.clone(); stale["requestId"] = json!(request());
+    assert!(matches!(service.call("notes/update", stale), Err(AppError::RevisionConflict { current: 2, .. })));
+    let mut reused = input; reused["patch"]["title"] = json!("不得覆盖");
+    assert!(service.call("notes/update", reused).is_err());
+    let reopened = AppState::new(std::path::PathBuf::from(state.services().unwrap().library.root_path));
+    let retry = json!({"noteId":note["id"],"baseRevision":1,"patch":{"title":"新版","markdown":"## 章节\n\n**新正文**"},"requestId":result.data["requestId"]});
+    assert_eq!(reopened.services().unwrap().integration.call("notes/update", retry).unwrap().data, result.data);
+}
+
+#[test]
+fn update_note_title_only_preserves_document_and_markdown_only_preserves_title() {
+    let (_dir, state, service) = setup();
+    let note = service.call("notes/create", json!({"title":"原稿","markdown":"## 章节\n\n![图片](https://example.com/a.png)","requestId":request()})).unwrap().data;
+    let id = note["id"].as_str().unwrap();
+    let before = state.services().unwrap().workspace.get_note(id).unwrap();
+    service.call("notes/update", json!({"noteId":id,"baseRevision":1,"patch":{"title":"新标题"},"requestId":request()})).unwrap();
+    let after = state.services().unwrap().workspace.get_note(id).unwrap();
+    assert_eq!(after.document, before.document);
+    assert_eq!(after.category_id, before.category_id);
+    let markdown = service.call("notes/get", json!({"noteId":id,"format":"markdown"})).unwrap().data;
+    assert!(markdown["text"].as_str().unwrap().starts_with("# 新标题\n"));
+    assert!(markdown["text"].as_str().unwrap().contains("![图片](https://example.com/a.png)"));
+    service.call("notes/update", json!({"noteId":id,"baseRevision":2,"patch":{"markdown":""},"requestId":request()})).unwrap();
+    let cleared = service.call("notes/get", json!({"noteId":id})).unwrap().data;
+    assert_eq!(cleared["title"], "新标题");
+    assert_eq!(cleared["text"], "");
+    assert_eq!(cleared["revision"], 3);
+}
+
+#[test]
+fn update_note_rejects_invalid_patches_and_protected_or_missing_notes() {
+    let (_dir, _state, service) = setup();
+    let note = service.call("notes/create", json!({"title":"原稿","markdown":"正文","requestId":request()})).unwrap().data;
+    for patch in [json!({}), json!({"title":" "}), json!({"markdown":null}), json!({"unknown":true}), json!({"markdown":"x".repeat(100001)})] {
+        assert!(service.call("notes/update", json!({"noteId":note["id"],"baseRevision":1,"patch":patch,"requestId":request()})).is_err());
+    }
+    assert!(service.call("notes/update", json!({"noteId":"00000000-0000-4000-8000-000000000011","baseRevision":1,"patch":{"title":"不能改"},"requestId":request()})).is_err());
+    assert!(matches!(service.call("notes/update", json!({"noteId":request(),"baseRevision":1,"patch":{"title":"不存在"},"requestId":request()})), Err(AppError::NotFound(_))));
+    assert_eq!(service.call("notes/get", json!({"noteId":note["id"]})).unwrap().data["revision"], 1);
+}
+
+#[test]
+fn update_note_receipt_failure_rolls_back_content_and_version_history() {
+    let (_dir, state, service) = setup();
+    let note = service.call("notes/create", json!({"title":"原稿","markdown":"旧正文","requestId":request()})).unwrap().data;
+    let path = std::path::PathBuf::from(state.services().unwrap().library.root_path).join("coolnote.db");
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_update_receipt BEFORE INSERT ON integration_operations BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;").unwrap();
+    let input = json!({"noteId":note["id"],"baseRevision":1,"patch":{"title":"新版","markdown":"新正文"},"requestId":request()});
+    assert!(service.call("notes/update", input.clone()).is_err());
+    let read = service.call("notes/get", json!({"noteId":note["id"]})).unwrap().data;
+    assert_eq!(read["title"], "原稿");
+    assert_eq!(read["text"], "旧正文");
+    assert_eq!(read["revision"], 1);
+    let versions: i64 = db.query_row("SELECT COUNT(*) FROM note_versions WHERE note_id=?1 AND revision=2", [note["id"].as_str().unwrap()], |r| r.get(0)).unwrap();
+    assert_eq!(versions, 0);
+    db.execute_batch("DROP TRIGGER fail_update_receipt;").unwrap();
+    assert_eq!(service.call("notes/update", input).unwrap().data["revision"], 2);
+    db.execute("UPDATE notes SET deleted_at='2026-10-17' WHERE id=?1", [note["id"].as_str().unwrap()]).unwrap();
+    assert!(matches!(service.call("notes/update", json!({"noteId":note["id"],"baseRevision":2,"patch":{"title":"回收站不得编辑"},"requestId":request()})), Err(AppError::NotFound(_))));
+}
+
+#[test]
+fn markdown_read_paginates_unicode_and_rejects_invalid_formats() {
+    let (_dir, _state, service) = setup();
+    let note = service.call("notes/create", json!({"title":"原稿","markdown":"## 中😀文\n\n**格式**","requestId":request()})).unwrap().data;
+    let first = service.call("notes/get", json!({"noteId":note["id"],"format":"markdown","offset":0,"limit":10})).unwrap().data;
+    let second = service.call("notes/get", json!({"noteId":note["id"],"format":"markdown","offset":first["nextOffset"],"limit":50000})).unwrap().data;
+    assert_eq!(format!("{}{}", first["text"].as_str().unwrap(), second["text"].as_str().unwrap()), "# 原稿\n\n## 中😀文\n\n**格式**\n");
+    assert!(second["nextOffset"].is_null());
+    assert!(service.call("notes/get", json!({"noteId":note["id"],"format":"html"})).is_err());
+}
+
 fn create_task(service: &IntegrationService) -> Value {
     service.call("tasks/create",json!({"title":"计划","notes":"原备注","due":{"precision":"date","value":"2026-10-20"},"requestId":request()})).unwrap().data
 }
@@ -263,8 +356,9 @@ fn loopback_api_checks_credentials_origins_scopes_and_json() {
         call().body(r#"{"query":"欢迎"}"#).send().unwrap().status(),
         200
     );
-    let write_url = format!("http://{}/integration/v1/notes/create", runtime.address);
-    assert_eq!(
+    for operation in ["create", "update"] {
+      let write_url = format!("http://{}/integration/v1/notes/{operation}", runtime.address);
+      assert_eq!(
         client
             .post(write_url)
             .bearer_auth(token)
@@ -274,7 +368,8 @@ fn loopback_api_checks_credentials_origins_scopes_and_json() {
             .unwrap()
             .status(),
         403
-    );
+      );
+    }
 }
 
 #[test]

@@ -50,6 +50,7 @@ export class SaveCoordinator {
   private recoverySafeFailure = false
   private disposed = false
   private inFlightDraft: SaveChange | null = null
+  private failure: unknown = null
 
   constructor(
     private readonly save: SaveFunction,
@@ -85,6 +86,18 @@ export class SaveCoordinator {
     return this.recoverySafeFailure
   }
 
+  get failureMessage(): string | null {
+    const cause = this.failure
+    if (!cause) return null
+    if (typeof cause === 'string') return cause
+    if (typeof cause === 'object' && 'message' in cause && typeof cause.message === 'string') return cause.message
+    return '保存失败，原因未知'
+  }
+
+  get lastSaveError(): unknown {
+    return this.failure
+  }
+
   get hasUnsavedChanges() {
     return this.pending !== null || this.inFlight !== null
   }
@@ -104,6 +117,7 @@ export class SaveCoordinator {
     this.clearTimer()
     if (this.pending?.noteId === noteId) this.pending = null
     this.revisions.delete(noteId)
+    this.failure = null
     this.retryCount = 0
     this.recoverySafeFailure = false
     this.lastFlushResult = 'committed'
@@ -154,6 +168,7 @@ export class SaveCoordinator {
       clientTransactionId: createTransactionId(),
     })
       .then((saved) => {
+        this.failure = null
         this.retryCount = 0
         this.recoverySafeFailure = false
         this.revisions.set(saved.noteId, saved.revision)
@@ -164,6 +179,7 @@ export class SaveCoordinator {
         this.setState('saved')
       })
       .catch((cause) => {
+        this.failure = cause
         const hasNewerPending = this.pending !== null
         if (!this.pending) this.pending = batch
         this.retryCount += 1

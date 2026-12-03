@@ -25,9 +25,27 @@ async function connect(t, fetchImpl) {
 test('a generic MCP client discovers all tools without DSH', async t => {
   const client = await connect(t, async () => { throw new Error('not called') })
   const discovered = await client.listTools()
-  assert.equal(discovered.tools.length, 18)
+  assert.equal(discovered.tools.length, 19)
   assert.deepEqual(discovered.tools.map(tool => tool.name).sort(), tools.map(tool => tool.name).sort())
   assert.equal(discovered.tools.find(tool => tool.name === 'get_note').annotations.readOnlyHint, true)
+  assert.equal(discovered.tools.find(tool => tool.name === 'update_note').annotations.destructiveHint, true)
+})
+
+test('update_note forwards a patch and rejects empty or unknown patch fields', async t => {
+  let captured, calls = 0
+  const client = await connect(t, async (url, options) => {
+    calls++; captured = { url, body: JSON.parse(options.body) }
+    return Response.json({ id: 'note', revision: 2 })
+  })
+  const args = { noteId: '10000000-0000-4000-8000-000000000001', baseRevision: 1, patch: { title: '新标题', markdown: '## 新正文' }, requestId: '10000000-0000-4000-8000-000000000002' }
+  const result = await client.callTool({ name: 'update_note', arguments: args })
+  assert.notEqual(result.isError, true)
+  assert.equal(String(captured.url), 'http://127.0.0.1:43127/integration/v1/notes/update')
+  assert.deepEqual(captured.body, args)
+  for (const patch of [{}, { unknown: true }, { markdown: null }, { title: ' ' }]) {
+    assert.equal((await client.callTool({ name: 'update_note', arguments: { ...args, patch } })).isError, true)
+  }
+  assert.equal(calls, 1)
 })
 
 test('forwards validated arguments and returns both result representations', async t => {

@@ -42,7 +42,7 @@
   {
     "name": "get_note",
     "path": "notes/get",
-    "description": "Read saved note text and revision. Large notes are paginated using nextOffset; offsets count Unicode code points. Unsaved editor drafts are not included.",
+    "description": "Read saved note text and revision. Set format to markdown to read the formatted snapshot (including its title heading) in the text field before editing. Follow nextOffset until null; offsets count Unicode code points. Unsaved editor drafts are not included.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -51,6 +51,13 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "text",
+            "markdown"
+          ]
         },
         "offset": {
           "default": 0,
@@ -171,6 +178,62 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "update_note",
+    "path": "notes/update",
+    "description": "Update a saved note at baseRevision. patch.title changes only the title; patch.markdown replaces the entire body with rendered Markdown (exclude the snapshot title heading). Omitted fields are preserved; empty markdown clears the body. Read the complete note first and preserve content the user wants to keep. Saves version history. On conflict re-read, never blindly overwrite. Retry only with the same requestId and arguments.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Revision from the most recent read. Re-read on revision_conflict."
+        },
+        "patch": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "markdown": {
+              "type": "string",
+              "maxLength": 100000
+            }
+          },
+          "additionalProperties": false
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "Unique operation UUID. Keep the same ID and arguments when retrying a write."
+        }
+      },
+      "required": [
+        "noteId",
+        "baseRevision",
+        "patch",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
       "idempotentHint": true,
       "openWorldHint": false
     }

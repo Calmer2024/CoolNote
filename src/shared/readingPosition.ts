@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { readWorkspaceMemory, writeWorkspaceMemory } from './workspaceMemory'
 
 export type ReadingPosition={top:number;ratio:number;blockId:string;text:string;index:number;offset:number}
@@ -47,6 +47,7 @@ export function restoreReadingPosition(container:HTMLElement,position:ReadingPos
 
 /** Persist per content, including leaving retained workspaces and closing the app. */
 export function useReadingPosition(key:string|null,ref:RefObject<HTMLElement|null>,ready:boolean,visible:boolean){
+  const stopRestore = useRef<(() => void) | null>(null)
   useEffect(()=>{
     const container=ref.current
     if(!key||!ready||!visible||!container)return
@@ -69,6 +70,13 @@ export function useReadingPosition(key:string|null,ref:RefObject<HTMLElement|nul
       window.clearTimeout(timer);timer=window.setTimeout(persist,180)
     }
     const interact=()=>{restore();restoring=false}
+    stopRestore.current=()=>{
+      restoring=false
+      if(!restored){
+        restored=true
+        last=captureReadingPosition(container)
+      }
+    }
     const frame=window.requestAnimationFrame(restore)
     // Images, fonts and diagrams may change layout after the first frame.
     const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(()=>{restore()})
@@ -80,10 +88,12 @@ export function useReadingPosition(key:string|null,ref:RefObject<HTMLElement|nul
     window.addEventListener('pagehide',persist)
     window.addEventListener('beforeunload',persist)
     return()=>{
+      stopRestore.current=null
       window.cancelAnimationFrame(frame);window.clearTimeout(timer);observer?.disconnect()
       container.removeEventListener('load',restore,true);container.removeEventListener('scroll',record)
       for(const type of ['wheel','pointerdown','keydown','touchstart'])container.removeEventListener(type,interact)
       window.removeEventListener('pagehide',persist);window.removeEventListener('beforeunload',persist);persist()
     }
   },[key,ref,ready,visible])
+  return useCallback(()=>stopRestore.current?.(),[])
 }

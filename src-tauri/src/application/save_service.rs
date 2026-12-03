@@ -210,6 +210,44 @@ mod tests {
     use crate::infrastructure::database::Database;
 
     #[test]
+    fn editable_inline_math_saves_reopens_and_preserves_legacy_formulas() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Arc::new(Database::open(&directory.path().join("math.db")).unwrap());
+        let workspace = WorkspaceService::new(database.clone(), directory.path().join("attachments"));
+        let service = SaveService::new(Uuid::new_v4().to_string(), database,
+            RecoveryStore::new(directory.path().join("recovery")).unwrap());
+        let note = workspace.create_note(None, "公式", None).unwrap();
+        let mut revision = note.revision;
+        // Legacy attr-only data and the editor's initialized/edited source must both persist.
+        // Invalid LaTeX is still user content, not a reason to reject the whole note.
+        for formula in [
+            serde_json::json!({"type":"inlineMath","attrs":{"latex":"x"}}),
+            serde_json::json!({"type":"inlineMath","attrs":{"latex":"x"},"content":[{"type":"text","text":"$x$"}]}),
+            serde_json::json!({"type":"inlineMath","attrs":{"latex":"\\frac{"},"content":[{"type":"text","text":"$\\frac{$"}]}),
+        ] {
+            let document = serde_json::json!({"schemaVersion":1,"type":"doc","content":[{
+                "type":"paragraph","attrs":{"blockId":Uuid::new_v4().to_string()},
+                "content":[{"type":"text","text":"正文"},formula]
+            }]});
+            let request = SaveNoteRequest { note_id:note.id.clone(), base_revision:revision,
+                client_transaction_id:Uuid::new_v4().to_string(), title:note.title.clone(),
+                document_json:document.clone(), markdown_snapshot:"# 公式\n\n正文\n".into() };
+            let saved = service.save_note(request.clone()).unwrap();
+            revision = saved.revision;
+            let loaded = workspace.get_note(&note.id).unwrap();
+            assert_eq!(loaded.document, validate_document(&document).unwrap());
+            let unchanged = service.save_note(SaveNoteRequest { base_revision:revision,
+                client_transaction_id:Uuid::new_v4().to_string(), ..request }).unwrap();
+            assert_eq!(unchanged.revision, revision);
+        }
+        let invalid = serde_json::json!({"schemaVersion":1,"type":"doc","content":[{
+            "type":"paragraph","attrs":{"blockId":Uuid::new_v4().to_string()},
+            "content":[{"type":"inlineMath","content":[{"type":"paragraph"}]}]
+        }]});
+        assert!(validate_document(&invalid).is_err());
+    }
+
+    #[test]
     fn interrupted_large_save_keeps_a_complete_recoverable_draft_and_original_revision() {
         let directory = tempfile::tempdir().unwrap();
         let database = Arc::new(Database::open(&directory.path().join("coolnote.db")).unwrap());

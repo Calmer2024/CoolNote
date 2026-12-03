@@ -54,10 +54,11 @@ type FloatingLayerProps = {
   role?: string
   gap?: number
   style?: CSSProperties
+  dismissOnEscape?: boolean
 }
 
 /** Shared light-dismiss and viewport-aware layer used by every non-modal popover. */
-export function FloatingLayer({ open, anchor, boundary, point, placement = 'bottom-start', className, children, onDismiss, role, gap = 6, style }: FloatingLayerProps) {
+export function FloatingLayer({ open, anchor, boundary, point, placement = 'bottom-start', className, children, onDismiss, role, gap = 6, style, dismissOnEscape = true }: FloatingLayerProps) {
   const visible = useWorkspaceVisibility()
   open = open && visible
   const layerRef = useRef<HTMLDivElement>(null)
@@ -103,7 +104,7 @@ export function FloatingLayer({ open, anchor, boundary, point, placement = 'bott
       const target = event.target as Node
       if (!layerRef.current?.contains(target) && !anchor?.current?.contains(target)) onDismiss()
     }
-    const escape = (event: KeyboardEvent) => event.key === 'Escape' && onDismiss()
+    const escape = (event: KeyboardEvent) => dismissOnEscape && !event.isComposing && event.key === 'Escape' && onDismiss()
     const reposition = (event?: Event) => {
       if (event?.type === 'scroll' && event.target instanceof Node && layerRef.current?.contains(event.target)) return
       update()
@@ -123,7 +124,7 @@ export function FloatingLayer({ open, anchor, boundary, point, placement = 'bott
       window.removeEventListener('scroll', reposition, true)
       observer.disconnect()
     }
-  }, [anchor, boundary, onDismiss, open, update])
+  }, [anchor, boundary, onDismiss, open, update, dismissOnEscape])
   if (!open) return null
   return createPortal(<div ref={layerRef} className={className} role={role} style={{ ...style, ...position }}>{children}</div>, document.body)
 }

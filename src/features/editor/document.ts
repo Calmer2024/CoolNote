@@ -102,7 +102,7 @@ const ALLOWED_CHILDREN: Record<string, Set<string>> = {
   hardBreak: new Set(),
   image: new Set(),
   blockMath: new Set(),
-  inlineMath: new Set(),
+  inlineMath: new Set(['text']),
   mermaid: new Set(),
   media: new Set(),
   horizontalRule: new Set(),

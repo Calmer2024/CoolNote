@@ -26,8 +26,8 @@ export const tools = [
   },
   {
     name: 'get_note', path: 'notes/get', readOnly: true,
-    description: 'Read saved note text and revision. Large notes are paginated using nextOffset; offsets count Unicode code points. Unsaved editor drafts are not included.',
-    schema: z.object({ noteId: uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50_000).default(20_000) }).strict(),
+    description: 'Read saved note text and revision. Set format to markdown to read the formatted snapshot (including its title heading) in the text field before editing. Follow nextOffset until null; offsets count Unicode code points. Unsaved editor drafts are not included.',
+    schema: z.object({ noteId: uuid(), format: z.enum(['text', 'markdown']).optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50_000).default(20_000) }).strict(),
   },
   {
     name: 'create_note', path: 'notes/create',
@@ -38,6 +38,11 @@ export const tools = [
     name: 'append_note', path: 'notes/append',
     description: 'Append rendered Markdown blocks to a note while preserving existing rich content. Read its revision first. Do not replace or overwrite on conflict.',
     schema: z.object({ noteId: uuid(), baseRevision: revision(), markdown: z.string().min(1).max(50_000), requestId: requestId() }).strict(),
+  },
+  {
+    name: 'update_note', path: 'notes/update', destructive: true,
+    description: 'Update a saved note at baseRevision. patch.title changes only the title; patch.markdown replaces the entire body with rendered Markdown (exclude the snapshot title heading). Omitted fields are preserved; empty markdown clears the body. Read the complete note first and preserve content the user wants to keep. Saves version history. On conflict re-read, never blindly overwrite. Retry only with the same requestId and arguments.',
+    schema: z.object({ noteId: uuid(), baseRevision: revision(), patch: z.object({ title: z.string().trim().min(1).max(300).optional(), markdown: z.string().max(100_000).optional() }).strict().refine(value => Object.keys(value).length > 0, 'patch cannot be empty'), requestId: requestId() }).strict(),
   },
   {
     name: 'list_tasks', path: 'tasks/list', readOnly: true,

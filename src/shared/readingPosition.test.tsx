@@ -80,3 +80,23 @@ it('keeps the initial saved anchor during delayed image layout, then stops resto
   expect(container.scrollTop).toBe(100)
   first.unmount()
 })
+
+it('yields to explicit navigation before the first restore and still saves the new position',()=>{
+  const {container}=page();const ref={current:container}
+  const first=renderHook(()=>useReadingPosition('note:a',ref,true,true))
+  act(()=>{
+    first.result.current()
+    container.scrollTop=650
+    container.dispatchEvent(new Event('load'))
+    vi.advanceTimersByTime(20)
+    container.dispatchEvent(new Event('scroll'))
+  })
+  expect(container.scrollTop).toBe(650)
+  first.unmount()
+
+  container.scrollTop=0
+  const reopened=renderHook(()=>useReadingPosition('note:a',ref,true,true))
+  act(()=>vi.advanceTimersByTime(20))
+  expect(container.scrollTop).toBe(650)
+  reopened.unmount()
+})

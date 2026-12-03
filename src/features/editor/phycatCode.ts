@@ -3,6 +3,7 @@ import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { all, createLowlight } from 'lowlight'
 import { cancelCodeLineMeasurement, scheduleCodeLineMeasurement } from './codeLineMeasurements'
 import { createIconElement } from '../../shared/components/iconElement'
+import { incrementalCodeHighlight } from './incrementalCodeHighlight'
 
 const lowlight=createLowlight(all)
 
@@ -34,6 +35,12 @@ export const phycatCodeLanguages=['',...Object.keys(all).filter(language=>phycat
  * a syntax-highlighted content DOM, and the language mirrored onto the title bar.
  */
 export const PhycatCodeBlock=CodeBlockLowlight.extend({
+  addProseMirrorPlugins(){
+    return [
+      ...(this.parent?.() ?? []).filter(plugin => !String(Reflect.get(plugin.spec.key ?? {}, 'key')).startsWith('lowlight$')),
+      incrementalCodeHighlight(this.name,this.options.lowlight,this.options.defaultLanguage),
+    ]
+  },
   renderHTML({node,HTMLAttributes}){
     return['pre',mergeAttributes(this.options.HTMLAttributes,HTMLAttributes,{'data-language':node.attrs.language||'',class:'phycat-code'}),['code',{class:node.attrs.language?`${this.options.languageClassPrefix}${node.attrs.language}`:null},0]]
   },
@@ -166,4 +173,4 @@ export const PhycatCodeBlock=CodeBlockLowlight.extend({
       }
     }
   },
-}).configure({lowlight,defaultLanguage:null})
+}).configure({lowlight,defaultLanguage:null,enableTabIndentation:true})

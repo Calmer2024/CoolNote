@@ -1,12 +1,16 @@
+import { SlashMenu } from "./SlashMenu";
+import { slashItems, type SlashItem } from "./slashCommandItems";
 import "./resourceReference.css";
+import "./longDocument.css";
 import { matchesSearch } from '../../shared/searchMatch'
 import { useReadingPosition } from '../../shared/readingPosition'
 import { useWorkspaceVisibility } from '../../shared/workspaceVisibility'
 import { shouldShowSelectionToolbar } from './selectionToolbar'
-import { Extension, getText, getTextSerializersFromSchema } from "@tiptap/core";
+import { SlashCommands, closeSlash, slashSession, parkSlash, executeSlash, type SlashSession } from './slashCommands'
+import { Extension, getText, getTextSerializersFromSchema, type Editor } from "@tiptap/core";
 import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
-import { Mathematics } from "@tiptap/extension-mathematics";
+import { EditableMathematics } from "./mathNode";
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditingBehavior } from "./editingBehavior";
 import { TableKit } from "@tiptap/extension-table";
@@ -67,7 +71,7 @@ import {
   attachmentReference,
   mapWithConcurrency,
 } from "./attachmentResources";
-import { registerOutlineNavigator } from "../outline/Outline";
+import { scrollToOutlineHeading } from "./outlineNavigation";
 
 export type EditorChange = {
   title: string;
@@ -78,13 +82,42 @@ export type NoteEditorHandle = {
   flushPendingChanges: () => Promise<void>;
   hasPendingChanges: () => boolean;
   focusBlock: (blockId: string) => HTMLElement | null;
+  navigateToHeading: (noteId: string, blockId: string) => void;
 };
+
+function focusEditorBlock(editor: Editor | null, blockId: string): HTMLElement | null {
+  if (!editor) return null;
+  const { state, view } = editor;
+  let targetPos: number | null = null;
+  state.doc.forEach((node, pos) => {
+    if (targetPos === null && node.attrs.blockId === blockId) targetPos = pos;
+  });
+  if (targetPos === null) return null;
+  const dom = view.nodeDOM(targetPos);
+  if (!(dom instanceof HTMLElement)) return null;
+
+  const node = state.doc.nodeAt(targetPos);
+  if (node?.type.name === "table") {
+    const end = targetPos + node.nodeSize;
+    const { from, to } = state.selection;
+    if (from <= targetPos || to >= end) {
+      const selection = TextSelection.findFrom(state.doc.resolve(targetPos + 1), 1, true);
+      if (selection && selection.to < end) view.dispatch(state.tr.setSelection(selection));
+    }
+    view.focus();
+  } else {
+    view.focus();
+    dom.focus({ preventScroll: true });
+  }
+  return dom;
+}
+
 export const StableBlockIds = Extension.create({
   name: "stableBlockIds",
   addGlobalAttributes() {
     return [
       {
-        types: [...SUPPORTED_TOP_LEVEL_NODES],
+        types: [...SUPPORTED_TOP_LEVEL_NODES].filter((type) => type !== "table"),
         attributes: {
           blockId: {
             default: null,
@@ -93,6 +126,17 @@ export const StableBlockIds = Extension.create({
               attributes.blockId
                 ? { "data-block-id": attributes.blockId, tabindex: "-1" }
                 : {},
+          },
+        },
+      },
+      {
+        types: ["table"],
+        attributes: {
+          blockId: {
+            default: null,
+            parseHTML: (element) => element.getAttribute("data-block-id"),
+            renderHTML: (attributes) =>
+              attributes.blockId ? { "data-block-id": attributes.blockId } : {},
           },
         },
       },
@@ -199,12 +243,13 @@ type Props = {
   onAddAttachment: (file: File) => Promise<AttachmentDto>;
 };
 type Point = { left: number; top: number };
-type SlashState = Point & { query: string };
+type SlashState = Point & SlashSession;
 type InputLayer = {
-  kind: "link" | "inlineMath" | "blockMath" | "webResource";
+  kind: "link" | "webResource";
   value: string;
   point?: Point;
   anchor?: HTMLElement;
+  slashId?: number;
 } | null;
 type FindPanel = {
   replace: boolean;
@@ -213,17 +258,8 @@ type FindPanel = {
   index: number;
 } | null;
 type TextMatch = { from: number; to: number };
-type SlashItem = {
-  id: string;
-  section: "基础块" | "媒体与高级内容";
-  name: string;
-  copy: string;
-  icon?: string;
-  badge?: string;
-  keywords?: string;
-  pinyin?: string;
-  run?: (editor: any) => void;
-};
+
+
 type PasteProgress = {
   processed: number;
   total: number;
@@ -297,167 +333,7 @@ const updatedTime = (value: string) => {
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日修改`;
 };
 
-const leaveList = (editor: any, chain: any) =>
-  editor.isActive("taskList")
-    ? chain.toggleTaskList()
-    : editor.isActive("bulletList")
-      ? chain.toggleBulletList()
-      : editor.isActive("orderedList")
-        ? chain.toggleOrderedList()
-        : chain;
-const setTextBlock = (
-  editor: any,
-  kind: "paragraph" | "heading" | "blockquote" | "codeBlock",
-  level?: number,
-) => {
-  let chain = leaveList(editor, editor.chain().focus());
-  if (editor.isActive("blockquote") && kind !== "blockquote")
-    chain = chain.toggleBlockquote();
-  if (editor.isActive("codeBlock") && kind !== "codeBlock")
-    chain = chain.toggleCodeBlock();
-  if (kind === "paragraph") chain.setParagraph().run();
-  else if (kind === "heading") chain.setHeading({ level }).run();
-  else if (kind === "blockquote" && !editor.isActive("blockquote"))
-    chain.toggleBlockquote().run();
-  else if (kind === "codeBlock" && !editor.isActive("codeBlock"))
-    chain.toggleCodeBlock().run();
-  else chain.run();
-};
-const slashItems: SlashItem[] = [
-  {
-    id: "paragraph",
-    section: "基础块",
-    name: "正文",
-    copy: "普通文本段落",
-    icon: "file-text",
-    keywords: "文本 paragraph",
-    pinyin: "zhengwen zw",
-    run: (e) => setTextBlock(e, "paragraph"),
-  },
-  ...([1, 2, 3, 4, 5] as const).map((level) => ({
-    id: `heading-${level}`,
-    section: "基础块" as const,
-    name: `${["一", "二", "三", "四", "五"][level - 1]}级标题`,
-    copy: level < 3 ? "章节标题" : "层级标题",
-    keywords: `标题 h${level}`,
-    pinyin: `biaoti bt ${["yi", "er", "san", "si", "wu"][level - 1]}ji`,
-    badge: `H${level}`,
-    run: (e: any) => setTextBlock(e, "heading", level),
-  })),
-  {
-    id: "bullet-list",
-    section: "基础块",
-    name: "无序列表",
-    copy: "项目符号列表",
-    icon: "list",
-    keywords: "列表 bullet",
-    pinyin: "wuxuliebiao wxlb",
-    run: (e) => {
-      if (!e.isActive("bulletList")) e.chain().focus().toggleBulletList().run();
-    },
-  },
-  {
-    id: "ordered-list",
-    section: "基础块",
-    name: "有序列表",
-    copy: "数字编号列表",
-    icon: "list-ordered",
-    keywords: "列表 ordered",
-    pinyin: "youxuliebiao yxlb",
-    run: (e) => {
-      if (!e.isActive("orderedList"))
-        e.chain().focus().toggleOrderedList().run();
-    },
-  },
-  {
-    id: "task-list",
-    section: "基础块",
-    name: "任务列表",
-    copy: "可勾选任务",
-    icon: "check-square",
-    keywords: "任务 todo checklist",
-    pinyin: "renwuliebiao rwlb",
-    run: (e) => {
-      if (!e.isActive("taskList")) e.chain().focus().toggleTaskList().run();
-    },
-  },
-  {
-    id: "blockquote",
-    section: "基础块",
-    name: "注释",
-    copy: "补充说明或摘录内容",
-    icon: "quote",
-    keywords: "quote",
-    pinyin: "zhushi zs",
-    run: (e) => setTextBlock(e, "blockquote"),
-  },
-  { id: "resource-reference", section: "基础块", name: "引用", copy: "链接到笔记、小记或画廊", icon: "link", keywords: "笔记引用 reference note jotting gallery", pinyin: "yinyong yy bijiyinyong bjyy" },
-  {
-    id: "code-block",
-    section: "基础块",
-    name: "代码块",
-    copy: "支持热门语言语法高亮",
-    icon: "code",
-    keywords: "代码 code js ts python java rust go",
-    pinyin: "daimakuai dmk",
-    run: (e) => setTextBlock(e, "codeBlock"),
-  },
-  {
-    id: "highlight-block",
-    section: "基础块",
-    name: "高亮块",
-    copy: "带 Emoji 的醒目提示内容",
-    icon: "message-square-warning",
-    keywords: "高亮 callout highlight emoji",
-    pinyin: "gaoliangkuai glk",
-  },
-  {
-    id: "attachment",
-    section: "媒体与高级内容",
-    name: "图片或附件",
-    copy: "多选图片自动生成并排画廊",
-    icon: "paperclip",
-    keywords: "图片 image file",
-    pinyin: "tupian fujian tpfj",
-  },
-  {
-    id: "web-resource",
-    section: "媒体与高级内容",
-    name: "网址卡片",
-    copy: "主动添加带网站 Logo 和摘要的链接卡片",
-    icon: "monitor",
-    keywords: "网页 网站 website url card",
-    pinyin: "wangzhikapian wzkp",
-  },
-  {
-    id: "table",
-    section: "媒体与高级内容",
-    name: "表格",
-    copy: "3 × 3 数据表格",
-    icon: "table",
-    keywords: "table 表",
-    pinyin: "biaoge bg",
-  },
-  {
-    id: "math",
-    section: "媒体与高级内容",
-    name: "数学公式",
-    copy: "支持 $ 行内与 $$ 块公式",
-    icon: "code",
-    keywords: "公式 math latex",
-    pinyin: "shuxuegongshi sxgs",
-  },
-  {
-    id: "mermaid",
-    section: "媒体与高级内容",
-    name: "文本绘图",
-    copy: "流程图、时序图与结构图",
-    icon: "list-tree",
-    keywords: "Mermaid 流程图 diagram 文本绘图",
-    pinyin: "liuchengtu shixutu jiegoutu lct",
-  },
-];
-const textMatches = (editor: any, query: string): TextMatch[] => {
+const textMatches = (editor: Editor, query: string): TextMatch[] => {
   if (!query) return [];
   const matches: TextMatch[] = [];
   const needle = query.toLocaleLowerCase();
@@ -474,24 +350,24 @@ const textMatches = (editor: any, query: string): TextMatch[] => {
 };
 
 const EMPTY_CATEGORIES: CategoryDto[] = [];
+
 export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
   function NoteEditor(
     { note, categories = EMPTY_CATEGORIES, onOpenReference, focusTitle = false, onChange, onMoodChange, onAddAttachment, onToast = () => {} },
     ref,
   ) {
     const referenceAnchor = useRef<HTMLElement | null>(null);
-    const referencePosition = useRef<number | null>(null);
     const [referenceOpen, setReferenceOpen] = useState(false);
     const openReferenceRef = useRef(onOpenReference);
     openReferenceRef.current = onOpenReference;
     const titleRef = useRef<HTMLTextAreaElement>(null);
     const fileRef = useRef<HTMLInputElement>(null);
-    const slashRef = useRef<HTMLDivElement>(null);
     const findRef = useRef<HTMLInputElement>(null);
     const codeLanguageInputRef = useRef<HTMLInputElement>(null);
     const editorSurfaceRef = useRef<HTMLDivElement>(null);
     const activeCodeBlockRef = useRef("");
     const readingRef = useRef<HTMLDivElement>(null);
+    const cancelOutlineNavigation = useRef<(() => void) | null>(null);
     const normalizedDocument = useMemo(
       () => normalizeDocument(note.document),
       [note.id],
@@ -517,6 +393,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
     const [selection, setSelection] = useState<Point | null>(null);
     const [slash, setSlash] = useState<SlashState | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
+    const slashKeysRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
+    const asyncSlashId = useRef<number | null>(null);
+    const currentNoteId = useRef(note.id);
+    currentNoteId.current = note.id;
     const [tableControl, setTableControl] = useState<Point | null>(null);
     const [codeControl, setCodeControl] = useState<
       (Point & { language: string; blockId: string }) | null
@@ -574,20 +454,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
             top: Math.min(start.top, end.top) - 8,
           });
         } else setSelection(null);
-        const before =
-          $from.parent.type.name === "paragraph"
-            ? $from.parent.textBetween(0, $from.parentOffset, "\n", "\0")
-            : "";
-        const slashMatch = from === to ? before.match(/^\/(.*)$/) : null;
-        if (slashMatch) {
-          const origin = current.view.coordsAtPos($from.start());
-          setSlash({
-            left: origin.left,
-            top: start.bottom + 6,
-            query: slashMatch[1],
-          });
-          setSlashIndex(0);
-        } else setSlash(null);
+        const activeSlash = slashSession(current);
+        if (activeSlash && !activeSlash.pending) {
+          const origin = current.view.coordsAtPos(activeSlash.from);
+          setSlash(previous => previous?.id === activeSlash.id
+            ? { ...activeSlash, left: origin.left, top: origin.bottom + 6 }
+            : previous);
+        }
         const domAt = current.view.domAtPos(from).node;
         const element = domAt instanceof Element ? domAt : domAt.parentElement;
         const cell = element?.closest("td,th");
@@ -621,7 +494,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
       } catch {
         activeCodeBlockRef.current = "";
         setSelection(null);
-        setSlash(null);
+        closeSlash(current);
         setTableControl(null);
         setCodeControl(null);
         setCodeLanguageQuery("");
@@ -747,9 +620,18 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         }
       })();
     };
+    const tabMovesFocusOnce = useRef(false);
     const editor = useEditor({
       immediatelyRender: false,
       extensions: [
+        SlashCommands.configure({
+          onChange: (session, view) => {
+            if (!session) { setSlash(null); return; }
+            const point = view.coordsAtPos(session.from);
+            setSlash({ ...session, left: point.left, top: point.bottom + 6 });
+          },
+          onKeyDown: event => slashKeysRef.current(event),
+        }),
         StarterKit.configure({
           dropcursor: { color: false, width: 1, class: 'editor-drop-guide' },
           heading: { levels: [1, 2, 3, 4, 5] },
@@ -774,7 +656,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         TableKit.configure({ table: { resizable: false } }),
         TaskList,
         TaskItem.configure({ nested: true }),
-        Mathematics.configure({ katexOptions: { throwOnError: false } }),
+        EditableMathematics.configure({ katexOptions: { throwOnError: false } }),
         MarkdownSyntaxNormalizer,
         MermaidNode,
         Placeholder.configure({
@@ -790,7 +672,17 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
           class: "note-editor-content",
           role: "textbox",
           "aria-label": "笔记正文",
+          "aria-description": "按 Escape 后再按 Tab 或 Shift+Tab 可移动焦点。",
           "aria-multiline": "true",
+        },
+        handleDOMEvents: {
+          keydown: (view, event) => {
+            if (event.target !== view.dom || event.isComposing) return false;
+            const moveFocus = tabMovesFocusOnce.current && event.key === "Tab";
+            tabMovesFocusOnce.current = event.key === "Escape";
+            // Skip editor keymaps once and let the browser move focus.
+            return moveFocus;
+          },
         },
         handlePaste: (view, event, slice) => {
           const files = Array.from(event.clipboardData?.files ?? []);
@@ -930,22 +822,29 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         },
         handleKeyDown: (view, event) => {
           if (
-            event.key === "/" &&
-            view.state.selection.empty &&
-            view.state.selection.$from.parent.type.name === "paragraph" &&
-            view.state.selection.$from.parent.textContent === ""
-          )
-            window.setTimeout(() => {
-              const point = view.coordsAtPos(view.state.selection.from);
-              setSlash({ left: point.left, top: point.bottom + 6, query: "" });
-              setSlashIndex(0);
-            }, 0);
+            view.editable && event.target === view.dom && event.key === "Tab" &&
+            !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+            !event.isComposing && view.state.selection instanceof TextSelection
+          ) {
+            const { $from, $to } = view.state.selection;
+            if ($from.sameParent($to) && ["paragraph", "heading"].includes($from.parent.type.name)) {
+              for (let depth = $from.depth - 1; depth > 0; depth--) {
+                const { name } = $from.node(depth).type;
+                if (["listItem", "taskItem", "tableCell", "tableHeader"].includes(name)) return false;
+              }
+              view.dispatch(view.state.tr.insertText("\t").scrollIntoView());
+              return true;
+            }
+          }
           return false;
         },
       },
       onSelectionUpdate: ({ editor: current }) => scheduleLayerUpdate(current),
       onFocus: ({ editor: current }) => scheduleLayerUpdate(current),
-      onBlur: () => window.setTimeout(() => setSelection(null), 120),
+      onBlur: () => {
+        tabMovesFocusOnce.current = false;
+        window.setTimeout(() => setSelection(null), 120);
+      },
       onUpdate: ({ editor: current }) => {
         dirtyRef.current = true;
         scheduleSerialization(current.state.doc);
@@ -954,49 +853,38 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
 
     useTextareaAutoHeight(titleRef, localTitle, note.id, !!editor);
 
+    const stopReadingRestore = useReadingPosition(`note:${note.id}`, readingRef, !!editor, workspaceVisible);
+    useEffect(() => () => {
+      cancelOutlineNavigation.current?.();
+      cancelOutlineNavigation.current = null;
+    }, [editor, note.id, workspaceVisible]);
+
     useImperativeHandle(
       ref,
       () => ({
         flushPendingChanges: async () => serializePending(),
           hasPendingChanges: () => dirtyRef.current,
-        focusBlock: (blockId: string) => {
-          if (!editor) return null;
-          let targetPos: number | null = null;
-          editor.state.doc.forEach((node: any, pos: number) => {
-            if (targetPos === null && node.attrs?.blockId === blockId) targetPos = pos;
-          });
-          if (targetPos === null) return null;
-          const dom = editor.view.nodeDOM(targetPos);
-          if (!(dom instanceof HTMLElement)) return null;
-          editor.view.focus();
-          dom.focus({ preventScroll: true });
-          return dom;
+        focusBlock: (blockId: string) => focusEditorBlock(editor, blockId),
+        navigateToHeading: (noteId: string, blockId: string) => {
+          const scroller = readingRef.current;
+          if (noteId !== note.id || !editor || !scroller || !workspaceVisible) return;
+          const resolveHeading = () => editor.view.dom.querySelector<HTMLElement>(
+            `:scope > :is(h1,h2,h3,h4,h5,h6)[data-block-id="${CSS.escape(blockId)}"]`,
+          );
+          const heading = resolveHeading();
+          if (!heading || !scroller.contains(heading)) return;
+          cancelOutlineNavigation.current?.();
+          stopReadingRestore();
+          cancelOutlineNavigation.current = scrollToOutlineHeading(scroller, heading, resolveHeading);
         },
       }),
-      [serializePending],
+      [editor, note.id, serializePending, stopReadingRestore, workspaceVisible],
     );
-    useEffect(() => {
-      if (!workspaceVisible) return;
-      registerOutlineNavigator((blockId) => {
-        if (!editor) return null;
-        let targetPos: number | null = null;
-        editor.state.doc.forEach((node: any, pos: number) => {
-          if (targetPos === null && node.attrs?.blockId === blockId) targetPos = pos;
-        });
-        if (targetPos === null) return null;
-        const dom = editor.view.nodeDOM(targetPos);
-        if (!(dom instanceof HTMLElement)) return null;
-        editor.view.focus();
-        dom.focus({ preventScroll: true });
-        return dom;
-      });
-      return () => registerOutlineNavigator(null);
-    }, [editor, workspaceVisible]);
     useEffect(() => {
       if (workspaceVisible) return;
       editor?.commands.blur();
       setSelection(null);
-      setSlash(null);
+      if (editor) closeSlash(editor);
       setInputLayer(null);
       setFindPanel(null);
     }, [workspaceVisible, editor]);
@@ -1013,6 +901,10 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
       latestMarkdown.current = null;
       pendingDocRef.current = null;
       dirtyRef.current = false;
+      if (editor) closeSlash(editor);
+      asyncSlashId.current = null;
+      setReferenceOpen(false);
+      setInputLayer(null);
       editor?.commands.setContent(toTiptapDocument(normalizedDocument), {
         emitUpdate: false,
       });
@@ -1021,7 +913,6 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         setWordCount(editor.getText().replace(/\s/g, "").length);
       }
     }, [normalizedDocument, editor, note.id]);
-    useReadingPosition(`note:${note.id}`,readingRef,!!editor,workspaceVisible);
     useEffect(() => {
       if (focusTitle) titleRef.current?.focus();
     }, [focusTitle, note.id]);
@@ -1047,7 +938,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         )
           return;
         if (editor.isFocused || activeCodeBlockRef.current)
-          updateLayers(editor);
+          scheduleLayerUpdate(editor);
       };
       const viewport = window.visualViewport;
       const observer = new ResizeObserver(() => reposition());
@@ -1064,31 +955,24 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
         viewport?.removeEventListener("scroll", reposition);
       };
     }, [editor, workspaceVisible]);
-    useEffect(() => {
-      if (!editor || !workspaceVisible) return;
+    useEffect(() => { setSlashIndex(0); }, [slash?.id, slash?.query]);
+    slashKeysRef.current = (event) => {
+      if (!editor || !workspaceVisible || !slash) return false;
       const total = filteredSlashItems.length;
-      const handler = (event: KeyboardEvent) => {
-        if (!slash || event.isComposing || event.keyCode === 229) return;
-        if (event.key === "ArrowDown" && total) {
-          event.preventDefault();
-          event.stopPropagation();
-          setSlashIndex((index) => (index + 1) % total);
-        }
-        if (event.key === "ArrowUp" && total) {
-          event.preventDefault();
-          event.stopPropagation();
-          setSlashIndex((index) => (index - 1 + total) % total);
-        }
-        if (event.key === "Enter" && total) {
-          event.preventDefault();
-          event.stopPropagation();
-          runSlash(filteredSlashItems[Math.min(slashIndex, total - 1)]);
-        }
-        if (event.key === "Escape") setSlash(null);
-      };
-      document.addEventListener("keydown", handler, true);
-      return () => document.removeEventListener("keydown", handler, true);
-    }, [editor, workspaceVisible, slash, slashIndex, filteredSlashItems]);
+      if (event.key === "ArrowDown" && total) {
+        setSlashIndex(index => (index + 1) % total); return true;
+      }
+      if (event.key === "ArrowUp" && total) {
+        setSlashIndex(index => (index - 1 + total) % total); return true;
+      }
+      if (event.key === "Enter" && total) {
+        runSlash(filteredSlashItems[Math.min(slashIndex, total - 1)]); return true;
+      }
+      return false;
+    };
+    useEffect(() => {
+      if (!workspaceVisible && editor) { closeSlash(editor); asyncSlashId.current = null; }
+    }, [workspaceVisible, editor]);
     useEffect(() => {
       if (!editor || !workspaceVisible) return;
       const handler = (event: KeyboardEvent) => {
@@ -1127,16 +1011,32 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
       return () => document.removeEventListener("keydown", handler, true);
     }, [editor, workspaceVisible]);
     useEffect(() => {
-      slashRef.current
-        ?.querySelector(".slash-item.active")
-        ?.scrollIntoView({ block: "nearest" });
-    }, [slashIndex]);
+      const input = fileRef.current;
+      if (!input || !editor) return;
+      const cancel = () => { closeSlash(editor); asyncSlashId.current = null; };
+      input.addEventListener('cancel', cancel);
+      return () => input.removeEventListener('cancel', cancel);
+    }, [editor]);
+    useEffect(() => {
+      if (!editor) return;
+      const dom = editor.view.dom;
+      const item = filteredSlashItems[slashIndex];
+      if (slash) {
+        dom.setAttribute('aria-controls', `slash-menu-${slash.id}`);
+        dom.setAttribute('aria-expanded', 'true');
+        if (item) dom.setAttribute('aria-activedescendant', `slash-menu-${slash.id}-${item.id}`);
+        else dom.removeAttribute('aria-activedescendant');
+      } else {
+        dom.removeAttribute('aria-controls'); dom.removeAttribute('aria-expanded'); dom.removeAttribute('aria-activedescendant');
+      }
+    }, [editor, slash?.id, slashIndex, filteredSlashItems]);
     if (!editor) return null;
 
     async function addFiles(
       files: File[],
       position?: number,
       galleryGroupOverride?: string,
+      slashId?: number,
     ) {
       if (!editor || !files.length) return;
       const galleryGroup = galleryGroupOverride ?? crypto.randomUUID();
@@ -1171,85 +1071,52 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
               },
             },
       );
+      if (slashId !== undefined) {
+        executeSlash(editor, slashId, chain => chain.insertContent(content).focus());
+        return;
+      }
       const chain = editor.chain().focus();
       if (typeof position === "number")
         chain.insertContentAt(position, content).run();
       else chain.insertContent(content).run();
     }
     function runSlash(item: SlashItem) {
-      if (!editor) return;
-      const inputPoint = slash
-        ? { left: slash.left, top: slash.top }
-        : { left: window.innerWidth / 2, top: 120 };
-      const { from, $from } = editor.state.selection;
-      const anchorNode = $from.depth >= 1
-        ? editor.view.nodeDOM($from.before(1))
-        : null;
-      const inputAnchor = anchorNode instanceof HTMLElement ? anchorNode : undefined;
-      const command = editor.chain();
-      if (item.id !== "resource-reference") command.focus();
-      command.deleteRange({ from: $from.start(), to: from }).run();
-      if (item.id === "resource-reference") {
-        editor.view.dom.blur();
-        referenceAnchor.current = inputAnchor ?? editorSurfaceRef.current;
-        referencePosition.current = editor.state.selection.from;
-        setInputLayer(null); setSelection(null); setCodeControl(null); setTableControl(null);
-        setReferenceOpen(true);
+      if (!editor || !slash || slashSession(editor)?.id !== slash.id) return;
+      const session = slashSession(editor)!;
+      const inputPoint = { left: slash.left, top: slash.top };
+      const $from = editor.state.doc.resolve(session.from);
+      const node = editor.view.nodeDOM($from.before(1));
+      const anchor = node instanceof HTMLElement ? node : undefined;
+      if (["resource-reference", "attachment", "web-resource"].includes(item.id)) {
+        if (!parkSlash(editor, session.id)) return;
+        asyncSlashId.current = session.id;
+        if (item.id === "resource-reference") {
+          referenceAnchor.current = anchor ?? editorSurfaceRef.current;
+          setInputLayer(null); setSelection(null); setCodeControl(null); setTableControl(null);
+          setReferenceOpen(true);
+        } else if (item.id === "attachment") fileRef.current?.click();
+        else setInputLayer({ kind: "webResource", value: "https://", point: inputPoint, anchor, slashId: session.id });
+        return;
       }
-      else if (item.run) item.run(editor);
-      else if (item.id === "highlight-block")
-        editor
-          .chain()
-          .focus()
-          .insertContent({
-            type: "highlightBlock",
-            attrs: { emoji: "💡" },
-            content: [{ type: "paragraph" }],
-          })
-          .run();
-      else if (item.id === "attachment") fileRef.current?.click();
-      else if (item.id === "web-resource")
-        setInputLayer({
-          kind: "webResource",
-          value: "https://",
-          point: inputPoint,
-          anchor: inputAnchor,
-        });
-      else if (item.id === "table")
-        editor
-          .chain()
-          .focus()
-          .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-          .run();
-      else if (item.id === "math")
-        setInputLayer({
-          kind: "blockMath",
-          value: "\\sum_{i=1}^{n} i",
-          point: inputPoint,
-          anchor: inputAnchor,
-        });
-      else if (item.id === "mermaid")
-        editor
-          .chain()
-          .focus()
-          .insertContent({
-            type: "mermaid",
-            attrs: {
-              source: "graph TD\n  A[开始] --> B[完成]",
-              width: 100,
-              focusSource: true,
-            },
-          })
-          .run();
-      setSlash(null);
+      executeSlash(editor, session.id, chain => {
+        if (item.run) return item.run(editor, chain);
+        if (item.id === "highlight-block") return chain.insertContent({ type: "highlightBlock", attrs: { emoji: "💡" }, content: [{ type: "paragraph" }] });
+        if (item.id === "table") return chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true });
+        if (item.id === "math") return chain.insertContent({ type: "blockMath", attrs: { latex: "" } });
+        if (item.id === "mermaid") return chain.insertContent({ type: "mermaid", attrs: { source: "graph TD\n  A[开始] --> B[完成]", width: 100, focusSource: true } });
+        return chain;
+      });
     }
     const applyInput = async () => {
       if (!inputLayer) return;
       const value = inputLayer.value.trim();
       if (!value) {
+        closeSlash(editor);
+        asyncSlashId.current = null;
         setInputLayer(null);
         return;
       }
+      if (inputLayer.kind === 'webResource' && !/^https?:\/\//i.test(value)) return;
       if (inputLayer.kind === "link")
         editor
           .chain()
@@ -1257,25 +1124,24 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
           .extendMarkRange("link")
           .setLink({ href: value })
           .run();
-      if (inputLayer.kind === "inlineMath")
-        editor.chain().focus().insertInlineMath({ latex: value }).run();
-      if (inputLayer.kind === "blockMath")
-        editor.chain().focus().insertBlockMath({ latex: value }).run();
       if (inputLayer.kind === "webResource" && /^https?:\/\//i.test(value)) {
         let label = value;
         try {
           label = new URL(value).hostname;
         } catch {}
-        const position = editor.state.selection.from;
-        editor
-          .chain()
-          .focus()
-          .insertContent({
+        const position = inputLayer.slashId !== undefined ? slashSession(editor)?.from : editor.state.selection.from;
+        if (position === undefined) { setInputLayer(null); return; }
+        const content = {
             type: "media",
             attrs: { src: value, mediaType: "text/uri-list", fileName: label, webTitle: label },
-          })
-          .run();
+          };
+        const inserted = inputLayer.slashId !== undefined
+          ? executeSlash(editor, inputLayer.slashId, chain => chain.insertContent(content).focus())
+          : editor.chain().focus().insertContent(content).run();
+        if (!inserted) { setInputLayer(null); return; }
+        const sourceNoteId = note.id;
         void fetchWebMetadata(value).then(metadata => {
+          if (editor.isDestroyed || currentNoteId.current !== sourceNoteId) return;
           const cardPosition = findWebCardPosition(editor.state.doc, value, position);
           if (cardPosition === null) return;
           const current = editor.state.doc.nodeAt(cardPosition);
@@ -1469,6 +1335,14 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
             if (target?.closest('.phycat-code-copy')) return;
             const block = target?.closest<HTMLElement>("pre.phycat-code");
             if (!block || !event.currentTarget.contains(block)) return;
+            const focused = block.ownerDocument.activeElement;
+            if (
+              event.button === 0 && focused instanceof HTMLButtonElement &&
+              focused.matches(".phycat-code-copy") && event.currentTarget.contains(focused)
+            ) {
+              // Release the embedded button before Chromium handles the editable mousedown.
+              focused.blur();
+            }
             const box = block.getBoundingClientRect();
             const point = codeLayerPoint(box);
             if (!point) {
@@ -1561,72 +1435,15 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
             </div>
           )}
         </FloatingLayer>
-        {referenceOpen && <ResourcePicker anchor={referenceAnchor} categories={categories} onDismiss={() => { setReferenceOpen(false); editor?.commands.focus() }} onChoose={target => {
-          if (!editor || referencePosition.current === null) return;
+        {referenceOpen && <ResourcePicker anchor={referenceAnchor} categories={categories} onDismiss={() => { closeSlash(editor); asyncSlashId.current = null; setReferenceOpen(false); editor.commands.focus() }} onChoose={target => {
+          if (asyncSlashId.current === null) return;
           const { kind, id, title, path } = target;
-          editor.chain().focus().insertContentAt(referencePosition.current, [{ type: "resourceReference", attrs: { kind, id, title, path } }, { type: "paragraph" }]).run();
+          executeSlash(editor, asyncSlashId.current, chain => chain.insertContent([{ type: "resourceReference", attrs: { kind, id, title, path } }, { type: "paragraph" }]).focus());
+          asyncSlashId.current = null;
           setReferenceOpen(false);
         }} />}
-        <FloatingLayer
-          open={!!slash}
-          point={slash ?? undefined}
-          placement="bottom-start"
-          gap={4}
-          className="slash-menu product-layer"
-          onDismiss={() => setSlash(null)}
-        >
-          {slash && (
-            <div className="slash-menu-scroll">
-              <div className="slash-search">
-                <Icon name="search" />
-                <span>
-                  {slash.query
-                    ? `搜索：${slash.query}`
-                    : "输入关键词筛选，Enter 使用"}
-                </span>
-              </div>
-              <div ref={slashRef} className="slash-menu-items">
-                {(["基础块", "媒体与高级内容"] as const).map((section) => {
-                  const items = filteredSlashItems.filter(
-                    (item) => item.section === section,
-                  );
-                  return items.length ? (
-                    <div className="slash-section" key={section}>
-                      <div className="slash-label">{section}</div>
-                      {items.map((item) => {
-                        const index = filteredSlashItems.indexOf(item);
-                        return (
-                          <button
-                            className={`slash-item${index === slashIndex ? " active" : ""}`}
-                            key={item.id}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onMouseEnter={() => setSlashIndex(index)}
-                            onClick={() => runSlash(item)}
-                          >
-                            {item.badge ? (
-                              <span className="slash-type-badge">
-                                {item.badge}
-                              </span>
-                            ) : (
-                              <Icon name={item.icon ?? "file-text"} />
-                            )}
-                            <span className="slash-copy">
-                              <span className="slash-name">{item.name}</span>
-                              <small>{item.copy}</small>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null;
-                })}
-                {!filteredSlashItems.length && (
-                  <div className="slash-empty">没有匹配的内容块</div>
-                )}
-              </div>
-            </div>
-          )}
-        </FloatingLayer>
+        <SlashMenu slash={slash} filteredSlashItems={filteredSlashItems} slashIndex={slashIndex}
+          onIndexChange={setSlashIndex} onChoose={runSlash} onDismiss={() => closeSlash(editor)} />
         <FloatingLayer
           open={!!tableControl}
           point={tableControl ?? undefined}
@@ -1900,7 +1717,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
           placement="bottom-start"
           gap={6}
           className="inline-input-popover product-layer"
-          onDismiss={() => setInputLayer(null)}
+          onDismiss={() => { if (inputLayer?.slashId !== undefined) closeSlash(editor); asyncSlashId.current = null; setInputLayer(null); }}
         >
           {inputLayer &&
             (
@@ -1911,9 +1728,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
                   placeholder={
                     inputLayer.kind === "link"
                       ? "输入链接地址"
-                      : inputLayer.kind === "webResource"
-                        ? "输入网页地址"
-                        : "输入 LaTeX 公式"
+                      : "输入网页地址"
                   }
                   value={inputLayer.value}
                   onChange={(event) =>
@@ -1924,7 +1739,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
                       event.preventDefault();
                       void applyInput();
                     }
-                    if (event.key === "Escape") setInputLayer(null);
+                    if (event.key === "Escape") { if (inputLayer?.slashId !== undefined) closeSlash(editor); asyncSlashId.current = null; setInputLayer(null); }
                   }}
                 />
                 <button onClick={() => void applyInput()}>确认</button>
@@ -1978,7 +1793,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, Props>(
           accept="image/*,audio/*,video/*,.pdf,.zip,.txt,.md,.html,.htm,text/html"
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
-            if (files.length) void addFiles(files);
+            const slashId = asyncSlashId.current;
+            asyncSlashId.current = null;
+            if (files.length) void addFiles(files, undefined, undefined, slashId ?? undefined).catch(error => {
+              if (slashId !== null && slashSession(editor)?.id === slashId) closeSlash(editor);
+              console.error('Attachment insertion failed', error);
+            });
+            else closeSlash(editor);
             event.target.value = "";
           }}
         />

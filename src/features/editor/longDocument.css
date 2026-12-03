@@ -1,0 +1,15 @@
+/* Keep the complete editable document available to native selection/find, while
+   allowing Chromium to skip rendering distant blocks. Remember measured heights
+   instead of repeatedly replacing them with estimates when scrolling. */
+@supports (content-visibility: auto) {
+  .note-editor-content > * {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 100px;
+  }
+
+  .note-editor-content > .ProseMirror-selectednode,
+  .note-editor-content > :focus-within,
+  .note-editor-content > [data-outline-highlight="true"] {
+    content-visibility: visible;
+  }
+}

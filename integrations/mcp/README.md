@@ -58,8 +58,9 @@ args = ['--mcp', '--connection', 'C:/Users/你的用户名/AppData/Roaming/com.c
 
 | 工具 | 功能 |
 | --- | --- |
-| search_notes / get_note | 搜索和分页读取已保存笔记，排除回收站 |
+| search_notes / get_note | 搜索和分页读取已保存笔记，排除回收站；get_note 可选 format: markdown 读取格式快照 |
 | create_note / append_note | 从 Markdown 创建或追加渲染后的文档块 |
+| update_note | 基于 revision 修改标题或以 Markdown 替换整篇正文，保留笔记 ID 与分类，保存版本记录 |
 | list_tasks / get_task / list_task_lists | 查询任务和清单 |
 | create_task / update_task | 原子创建任务或基于 revision 修改字段、完成状态 |
 | delete_task / undo_task_delete | 删除任务及子任务，8 秒内可撤销 |
@@ -67,7 +68,27 @@ args = ['--mcp', '--connection', 'C:/Users/你的用户名/AppData/Roaming/com.c
 | list_jotting_folders / create_jotting_folder | 查询与创建小记文件夹 |
 | create_jotting / update_jotting / delete_jotting | 从 Markdown 创建或更新小记，修改名称、文件夹和收藏状态，或永久删除 |
 
-共 18 个工具，实际发现数量取决于启用的权限。未开放画廊、附件下载或整篇笔记覆盖工具。小记删除沿用现有永久删除语义，没有撤销窗口。
+共 19 个工具，实际发现数量取决于启用的权限。update_note 使用 notes:write 权限。未开放画廊、附件下载或笔记删除工具。小记删除沿用现有永久删除语义，没有撤销窗口。
+
+## 修改笔记
+
+先通过 get_note 读取最新 revision。排版修改时设置 `format: "markdown"`，返回的 `text` 是包含笔记标题 H1 的 Markdown 快照；默认仍返回纯文本。两种格式均按 Unicode 字符分页，必须继续读取到 nextOffset 为 null，并确认分页期间 revision 一致。
+
+update_note 使用 patch 语义：只传 title 则保留原富文本正文、附件属性与块 ID；只传 markdown 则保留标题；同时传入则一起修改。markdown 会替换完整正文，不能当作追加片段，空字符串表示清空正文。不要把快照开头的笔记标题 H1 再作为正文重复提交。
+
+```json
+{
+  "noteId": "20000000-0000-4000-8000-000000000002",
+  "baseRevision": 4,
+  "patch": {
+    "title": "整理后的文章",
+    "markdown": "## 第一章\n\n正文与 **重点**。\n\n- 要点一\n- 要点二"
+  },
+  "requestId": "20000000-0000-4000-8000-000000000003"
+}
+```
+
+正文替换会重建文档块；Markdown 未表达的富文本属性不会被保留。仅需追加时使用 append_note。内置指南与回收站笔记不允许修改。版本冲突时重新读取并判断，不得自动覆盖；相同 requestId 和参数的重试返回首次结果，不再次增加版本。业务写入、版本记录和幂等回执在同一事务内提交，成功后沿用桌面端的数据变更通知。
 
 ## Markdown 写入
 

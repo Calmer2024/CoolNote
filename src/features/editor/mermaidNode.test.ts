@@ -6,13 +6,64 @@ import mermaid from 'mermaid'
 
 import { applyThemeMode } from '../theme/themeAppearance'
 import { MermaidNode } from './mermaidNode'
+import { createSnapshotSerializer } from './editorSnapshot'
 
 vi.mock('mermaid',()=>({default:{initialize:vi.fn(),render:vi.fn(async()=>({svg:'<svg data-rendered="true"></svg>'}))}}))
 
 let editor:Editor|null=null
 
 describe('MermaidNode',()=>{
-  afterEach(()=>{editor?.destroy();editor=null;document.body.replaceChildren()})
+  afterEach(()=>{editor?.destroy();editor=null;document.body.replaceChildren();localStorage.clear()})
+  it('starts with both views and toggles each independently while retaining one view',()=>{
+    const element=document.createElement('div');document.body.append(element)
+    const content={type:'doc',content:[{type:'mermaid',attrs:{source:'graph TD\nA-->B'}}]}
+    const mount=()=>{editor=new Editor({element,extensions:[StarterKit,MermaidNode],content})}
+    mount()
+    const code=element.querySelector<HTMLButtonElement>('button[aria-label="代码视图"]')!
+    const chart=element.querySelector<HTMLButtonElement>('button[aria-label="图表视图"]')!
+    const check=(codeVisible:boolean,chartVisible:boolean)=>{
+      expect(element.querySelector<HTMLTextAreaElement>('.mermaid-source')!.hidden).toBe(!codeVisible)
+      expect(element.querySelector<HTMLElement>('.mermaid-stage')!.hidden).toBe(!chartVisible)
+      expect(code.getAttribute('aria-pressed')).toBe(String(codeVisible))
+      expect(chart.getAttribute('aria-pressed')).toBe(String(chartVisible))
+      expect(code.disabled).toBe(!chartVisible)
+      expect(chart.disabled).toBe(!codeVisible)
+    }
+    check(true,true)
+    code.click();check(false,true)
+    chart.click();check(false,true)
+    code.click();check(true,true)
+    chart.click();check(true,false)
+    code.click();check(true,false)
+    chart.click();check(true,true)
+    chart.click()
+    const saved=editor!.getJSON()
+    expect(saved.content?.[0].attrs?.viewMode).toBe('code')
+    editor!.destroy();editor=null
+    editor=new Editor({element,extensions:[StarterKit,MermaidNode],content:saved})
+    expect(element.querySelector<HTMLTextAreaElement>('.mermaid-source')!.hidden).toBe(false)
+    expect(element.querySelector<HTMLElement>('.mermaid-stage')!.hidden).toBe(true)
+  })
+  it.each(['code','chart','both'] as const)('restores %s view after saving and reopening a note',mode=>{
+    const element=document.createElement('div');document.body.append(element)
+    editor=new Editor({element,extensions:[StarterKit,MermaidNode],content:{type:'doc',content:[
+      {type:'mermaid',attrs:{source:'graph TD\nA-->B'}},
+      {type:'mermaid',attrs:{source:'graph TD\nC-->D'}},
+    ]}})
+    const click=(label:string)=>element.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click()
+    if(mode==='code')click('图表视图')
+    if(mode==='chart')click('代码视图')
+    if(mode==='both'){click('代码视图');click('代码视图')}
+    const saved=JSON.parse(JSON.stringify(createSnapshotSerializer()(editor.state.doc,'Test').documentJson))
+    editor.destroy()
+    editor=new Editor({element,extensions:[StarterKit,MermaidNode],content:saved})
+    const diagrams=element.querySelectorAll('.mermaid-diagram')
+    expect(diagrams[0].querySelector<HTMLTextAreaElement>('.mermaid-source')!.hidden).toBe(mode==='chart')
+    expect(diagrams[0].querySelector<HTMLElement>('.mermaid-stage')!.hidden).toBe(mode==='code')
+    expect(diagrams[1].querySelector<HTMLTextAreaElement>('.mermaid-source')!.hidden).toBe(false)
+    expect(diagrams[1].querySelector<HTMLElement>('.mermaid-stage')!.hidden).toBe(false)
+  })
+
   it('persists edits from the visible source textarea and rerenders the diagram',async()=>{
     const element=document.createElement('div');document.body.append(element)
     editor=new Editor({element,extensions:[StarterKit,MermaidNode],content:{type:'doc',content:[{type:'mermaid',attrs:{source:'graph TD\nA-->B',width:100}}]}})

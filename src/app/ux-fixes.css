@@ -228,6 +228,7 @@
 .sidebar { overflow: hidden; }
 .sidebar-content { display:flex; min-height:0; height:calc(100% - 86px); flex-direction:column; overflow:hidden; }
 .primary-nav, .section-label { flex:0 0 auto; }
+.primary-nav { overflow:hidden; scrollbar-gutter:stable; }
 .category-nav { min-height:0; flex:1 1 auto; align-content:start; grid-auto-rows:43px; gap:4px; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
 
 .note-create-dropdown { width:224px; }
@@ -384,7 +385,7 @@
 :is(.note-editor-content,.jotting-markdown) .phycat-code-copy .icon { width:16px; height:16px; }
 :is(.note-editor-content,.jotting-markdown) .phycat-code-copy[data-state="success"] { color:var(--token-blue,var(--accent)); }
 :is(.note-editor-content,.jotting-markdown) .phycat-code-copy[data-state="error"] { color:#b84545; }
-:is(.note-editor-content,.jotting-markdown) .phycat-code-copy:focus-visible { outline:2px solid var(--accent)!important; outline-offset:1px; }
+:is(.note-editor-content,.jotting-markdown) .phycat-code-copy:focus-visible { outline:2px solid var(--accent)!important; outline-offset:-2px; }
 .note-editor-content .mermaid-diagram { border-color:color-mix(in srgb,var(--token-blue,#3b82f6) 24%,transparent)!important; }
 .mermaid-stage svg { background:transparent!important; }
 :is(.note-editor-content,.jotting-markdown) pre code { color:inherit; }
