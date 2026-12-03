@@ -15,7 +15,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          # Node 26 exposes a global localStorage that is unusable without
+          # --localstorage-file, so jsdom tests lose their DOM storage.
+          node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - name: Isolate Cargo release target
